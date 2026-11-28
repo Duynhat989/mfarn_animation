@@ -8,21 +8,21 @@ env/
 venv/
 
 # Heavy Checkpoints and Weights
-checkpoints/
-checkpoints_rgba/
+assets/checkpoints/
+assets/checkpoints_rgba/
 *.pt
 *.pth
 *.onnx
 
 # Cache directories (Large numpy cache)
-cache_dataset_128/
-cache_dataset_128_rgba/
+assets/cache_dataset_128/
+assets/cache_dataset_128_rgba/
 *.npy
 
 # Output images and logs
-overnight_outputs/
-overnight_outputs_rgba/
+assets/overnight_outputs/
+assets/overnight_outputs_rgba/
 *.log
 
-# Raw large input folders (nếu không muốn đẩy hàng trăm MB ảnh lên Git)
+# Raw large input folders
 input/

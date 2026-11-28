@@ -3,7 +3,7 @@ import glob
 from PIL import Image
 import numpy as np
 
-def cache_all_sequences_rgba(data_root="input", cache_dir="cache_dataset_128_rgba", resolution=128):
+def cache_all_sequences_rgba(data_root="input", cache_dir=os.path.join("assets", "cache_dataset_128_rgba"), resolution=128):
     os.makedirs(cache_dir, exist_ok=True)
     # Xoá file cũ nếu có
     for f in glob.glob(os.path.join(cache_dir, "*.npy")):

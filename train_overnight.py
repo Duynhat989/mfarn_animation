@@ -14,7 +14,7 @@ class FastCachedAnimationDatasetRGBA(Dataset):
     """
     Dataset loader nạp trực tiếp toàn bộ chuỗi animation dưới dạng RGBA [T, 128, 128, 4] vào RAM.
     """
-    def __init__(self, cache_dir="cache_dataset_128_rgba", n_inputs=3, n_targets=12):
+    def __init__(self, cache_dir=os.path.join("assets", "cache_dataset_128_rgba"), n_inputs=3, n_targets=12):
         self.files = sorted(glob.glob(os.path.join(cache_dir, "*.npy")))
         self.n_inputs = n_inputs
         self.n_targets = n_targets
@@ -63,7 +63,7 @@ class FastCachedAnimationDatasetRGBA(Dataset):
             "output_times": output_times
         }
 
-def save_visual_sample_rgba(targets, preds, step, save_dir="overnight_outputs_rgba"):
+def save_visual_sample_rgba(targets, preds, step, save_dir=os.path.join("assets", "overnight_outputs_rgba")):
     """
     Lưu so sánh trực quan cả ảnh RGBA trong suốt và ảnh đặt trên nền kẻ ô cờ (checkerboard)
     để bạn dễ dàng quan sát độ trong suốt sạch sẽ của nhân vật.
@@ -118,8 +118,10 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
     print(f"Mục tiêu: {max_steps} steps")
     print(f"=======================================================\n")
     
-    os.makedirs("checkpoints_rgba", exist_ok=True)
-    os.makedirs("overnight_outputs_rgba", exist_ok=True)
+    ckpt_dir = os.path.join("assets", "checkpoints_rgba")
+    out_dir = os.path.join("assets", "overnight_outputs_rgba")
+    os.makedirs(ckpt_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     
     dataset = FastCachedAnimationDatasetRGBA(n_inputs=3, n_targets=12)
     loader = DataLoader(dataset, batch_size=2, shuffle=True, num_workers=0, pin_memory=True)
@@ -191,7 +193,7 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
             print(f" -> Đã lưu ảnh so sánh trên nền cờ: {save_path}")
             
         if step % checkpoint_every == 0:
-            ckpt_path = os.path.join("checkpoints_rgba", f"mfarn_rgba_step_{step:06d}.pt")
+            ckpt_path = os.path.join("assets", "checkpoints_rgba", f"mfarn_rgba_step_{step:06d}.pt")
             torch.save({
                 "step": step,
                 "model_state": model.state_dict(),
@@ -205,7 +207,7 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
             
     total_hours = (time.time() - start_time) / 3600
     print(f"\n HOÀN THÀNH HUẤN LUYỆN RGBA! Tổng thời gian: {total_hours:.2f} giờ.")
-    torch.save(model.state_dict(), "mfarn_rgba_final.pt")
+    torch.save(model.state_dict(), os.path.join("assets", "mfarn_rgba_final.pt"))
 
 if __name__ == "__main__":
     train_overnight()
