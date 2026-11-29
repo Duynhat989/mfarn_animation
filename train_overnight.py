@@ -9,7 +9,7 @@ from PIL import Image
 import numpy as np
 
 from mfarn_v01 import MFARN_v01
-from losses import SobelEdgeLoss, alpha_iou_loss, alpha_gradient_loss, temporal_cycle_loss
+from losses import VGGPerceptualLoss, LaplacianEdgeLoss, SobelEdgeLoss, alpha_iou_loss, alpha_gradient_loss, temporal_cycle_loss
 
 class FastCachedAnimationDatasetRGBA(Dataset):
     def __init__(self, cache_dir=os.path.join("assets", "cache_dataset_128_rgba"), n_inputs=3, n_targets=12):
@@ -31,7 +31,6 @@ class FastCachedAnimationDatasetRGBA(Dataset):
         step = (self.n_targets - 1) / (self.n_inputs - 1)
         key_indices = [int(round(i * step)) for i in range(self.n_inputs)]
         
-        # Jitter mô phỏng lỗi lệch vị trí từ AI
         input_seq = []
         for kidx in key_indices:
             kframe = target_seq[kidx].copy()
@@ -93,13 +92,13 @@ def save_visual_sample_rgba(targets, preds, step, save_dir=os.path.join("assets"
 def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"\n=========================================================================")
-    print(f"=== HUẤN LUYỆN MFARN PRO: TÍCH HỢP ĐỦ 5 NÂNG CẤP CHUẨN THƯƠNG MẠI ===")
-    print(f"1. Deformable Cross-Attention (Khử rách hình bước nhảy lớn)")
-    print(f"2. Distance Transform Sobel Lineart Loss (Bảo toàn nét vẽ)")
-    print(f"3. Identity AdaIN Layer (Giữ đặc trưng nhân vật không đổi)")
-    print(f"4. Alpha Soft IoU + Gradient Loss (Cắt viền trong suốt hoàn hảo)")
-    print(f"5. Temporal Cycle-Consistency Loss (Chuẩn hóa Looping Sprite Sheet)")
-    print(f"GPU: {torch.cuda.get_device_name(0)} | VRAM: 12GB | Kích thước: 128x128 RGBA")
+    print(f"=== HUẤN LUYỆN MFARN SHARP: VGG PERCEPTUAL + LAPLACIAN HIGH-PASS ===")
+    print(f"🔥 Triệt tiêu triệt để hiện tượng bệt màu / nhòe nét mực Anime")
+    print(f"1. VGG16 Perceptual Feature Loss (Bắt màu no chuẩn Cel-shading)")
+    print(f"2. Laplacian High-Frequency Loss (Đóng cứng đường nét viền tóc/áo)")
+    print(f"3. Deformable Attention + AdaIN Identity")
+    print(f"4. Alpha Soft IoU + Gradient Loss")
+    print(f"GPU: {torch.cuda.get_device_name(0)} | VRAM: 12GB")
     print(f"=========================================================================\n")
     
     ckpt_dir = os.path.join("assets", "checkpoints_rgba")
@@ -111,13 +110,15 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
     loader = DataLoader(dataset, batch_size=2, shuffle=True, num_workers=0, pin_memory=True)
     
     model = MFARN_v01().to(device)
+    vgg_criterion = VGGPerceptualLoss().to(device)
+    laplacian_criterion = LaplacianEdgeLoss().to(device)
     sobel_criterion = SobelEdgeLoss().to(device)
     
-    optimizer = torch.optim.AdamW(model.parameters(), lr=2.5e-4, weight_decay=1e-2)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=2.0e-4, weight_decay=1e-2)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max_steps, eta_min=1e-5)
     scaler = torch.amp.GradScaler('cuda')
     
-    print("\n--- Bắt đầu huấn luyện MFARN Pro ---")
+    print("\n--- Bắt đầu huấn luyện MFARN Sharp ---")
     start_time = time.time()
     step = 0
     
@@ -139,36 +140,44 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
             target_rgb = targets[:, :, :3]
             target_alpha = targets[:, :, 3:4]
             
-            # 1. Masked RGB Loss (chỉ tính màu trong thân nhân vật)
-            l_rgb = F.l1_loss(pred_rgb * target_alpha, target_rgb * target_alpha)
+            B, T, C, H, W = preds.shape
             
-            # 2. Nâng cấp 4: Alpha IoU Loss + Alpha Gradient Loss (Cắt viền trong suốt sắc nét)
+            # 1. Masked Color Loss
+            l_color = F.l1_loss(pred_rgb * target_alpha, target_rgb * target_alpha)
+            
+            # 2. VGG Perceptual Loss (Chống bệt màu, giữ độ tương phản chuẩn anime)
+            # Reshape B and T for 2D VGG feature extractor
+            p_rgb_flat = pred_rgb.reshape(B * T, 3, H, W)
+            t_rgb_flat = target_rgb.reshape(B * T, 3, H, W)
+            l_vgg = vgg_criterion(p_rgb_flat, t_rgb_flat)
+            
+            # 3. Laplacian High-Frequency Loss (Khóa độ sắc nét của đường viền bút lông)
+            l_lap = laplacian_criterion(p_rgb_flat, t_rgb_flat)
+            
+            # 4. Alpha Soft IoU + Gradient Loss (Cắt viền trong suốt hoàn hảo)
             l_alpha_l1 = F.l1_loss(pred_alpha, target_alpha)
             l_alpha_iou = alpha_iou_loss(pred_alpha, target_alpha)
             l_alpha_grad = alpha_gradient_loss(pred_alpha, target_alpha)
             l_alpha_total = l_alpha_l1 + 0.5 * l_alpha_iou + 0.2 * l_alpha_grad
             
-            # 3. Nâng cấp 2: Sobel Lineart Loss (Bảo toàn đường nét bút vẽ và nếp nhăn tóc/áo)
-            B, T, C, H, W = preds.shape
-            l_sobel = sobel_criterion(preds.view(B * T, C, H, W), targets.view(B * T, C, H, W))
-            
-            # 4. Temporal Smoothness Loss
+            # 5. Sobel & Temporal Consistency
+            l_sobel = sobel_criterion(preds.reshape(B * T, C, H, W), targets.reshape(B * T, C, H, W))
             diff_pred = preds[:, 1:] - preds[:, :-1]
             diff_gt = targets[:, 1:] - targets[:, :-1]
             l_temp = F.l1_loss(diff_pred, diff_gt)
             
-            # 5. Nâng cấp 5: Cycle Consistency Loss (Seamless Looping Sprite Sheet)
+            # 6. Cycle Consistency & Keyframe
             l_cycle = temporal_cycle_loss(preds, is_loop=True)
-            
-            # 6. Keyframe Preservation
             l_key = (F.l1_loss(preds[:, 0], images[:, 0]) + 
                      F.l1_loss(preds[:, 5], images[:, 1]) + 
                      F.l1_loss(preds[:, -1], images[:, 2])) / 3.0
             
-            # Tổng hợp 5 nâng cấp
-            loss = (l_rgb + 
-                    1.5 * l_alpha_total + 
-                    0.25 * l_sobel + 
+            # Tổng hợp: Tăng trọng số VGG và Laplacian để diệt màu bệt
+            loss = (l_color + 
+                    0.25 * l_vgg + 
+                    0.35 * l_lap + 
+                    1.2 * l_alpha_total + 
+                    0.2 * l_sobel + 
                     0.3 * l_temp + 
                     0.15 * l_cycle + 
                     0.3 * l_key)
@@ -187,28 +196,28 @@ def train_overnight(max_steps=50000, save_every=2500, checkpoint_every=5000):
             vram = torch.cuda.max_memory_allocated() / (1024 ** 2)
             lr = scheduler.get_last_lr()[0]
             est_remaining_h = (max_steps - step) / rate / 3600
-            print(f"[{time.strftime('%H:%M:%S')}] Step {step:05d}/{max_steps} | Loss: {loss.item():.4f} (RGB: {l_rgb.item():.3f}, Alpha: {l_alpha_total.item():.3f}, Sobel: {l_sobel.item():.3f}, Cycle: {l_cycle.item():.3f}) | {rate:.2f} it/s | VRAM: {vram:.1f} MB | Còn: ~{est_remaining_h:.1f}h")
+            print(f"[{time.strftime('%H:%M:%S')}] Step {step:05d}/{max_steps} | Loss: {loss.item():.4f} (Color: {l_color.item():.3f}, VGG: {l_vgg.item():.3f}, Lap: {l_lap.item():.3f}) | {rate:.2f} it/s | VRAM: {vram:.1f} MB | Còn: ~{est_remaining_h:.1f}h")
             
         if step % save_every == 0 or step == 1:
             save_path = save_visual_sample_rgba(targets[0].detach(), preds[0].detach(), step)
             print(f" -> Đã lưu ảnh so sánh trên nền cờ: {save_path}")
             
         if step % checkpoint_every == 0:
-            ckpt_path = os.path.join(ckpt_dir, f"mfarn_pro_step_{step:06d}.pt")
+            ckpt_path = os.path.join(ckpt_dir, f"mfarn_sharp_step_{step:06d}.pt")
             torch.save({
                 "step": step,
                 "model_state": model.state_dict(),
                 "optimizer_state": optimizer.state_dict(),
                 "loss": loss.item()
             }, ckpt_path)
-            print(f" -> Đã lưu Checkpoint MFARN Pro: {ckpt_path}")
+            print(f" -> Đã lưu Checkpoint MFARN Sharp: {ckpt_path}")
             
         if step >= max_steps:
             break
             
     total_hours = (time.time() - start_time) / 3600
-    print(f"\n HOÀN THÀNH HUẤN LUYỆN MFARN PRO! Tổng thời gian: {total_hours:.2f} giờ.")
-    torch.save(model.state_dict(), os.path.join("assets", "mfarn_pro_final.pt"))
+    print(f"\n HOÀN THÀNH HUẤN LUYỆN MFARN SHARP! Tổng thời gian: {total_hours:.2f} giờ.")
+    torch.save(model.state_dict(), os.path.join("assets", "mfarn_sharp_final.pt"))
 
 if __name__ == "__main__":
     train_overnight()
